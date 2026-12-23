@@ -443,7 +443,55 @@ class ReplayIndex:
             return str(only.get("session_id")), only
         return session_id, session
 
+    def _saw_turn(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Controlled SAW replay. No recorded command is ever executed."""
+        tag = re.search(r"SAW_REPLAY=([\w.-]+):([0-9a-f]{32}):(\d{1,6})\b", last_user_text(payload))
+        if not tag:
+            raise ValueError("missing replay identity")
+        sid, key, start = tag.groups()
+        session = self.by_id.get(sid)
+        if not session:
+            raise ValueError("missing session")
+        turns = session["turns"]
+        start = int(start)
+        counter = f"saw:{sid}:{key}:{start}"
+        with self.lock:
+            seq = self._turn.get(counter, start)
+            if seq >= len(turns) or (start and turns[start - 1].get("tool_calls")):
+                raise ValueError("invalid boundary")
+            if seq > start:
+                previous = turns[seq - 1].get("tool_calls") or []
+                messages = payload.get("messages", [])[-len(previous):]
+                if not previous or len(messages) != len(previous):
+                    raise ValueError("unexpected continuation")
+                results = [json.dumps(m.get("content")) for m in messages if m.get("role") == "tool"]
+                for index in range(len(previous)):
+                    marker = f"SAW_EXEC_{key}_{seq-1}_{index}_OK"
+                    if not any(marker in result for result in results):
+                        raise ValueError("unverified tool")
+            self._turn[counter] = seq + 1
+            self.stats["hits"] += 1
+        turn = turns[seq]
+        calls = []
+        for index, _ in enumerate(turn.get("tool_calls") or []):
+            # Only the executed output contains the complete receipt.
+            command = f"printf 'SAW_EXEC_%s_OK' {key}_{seq}_{index}"
+            calls.append({"name": "exec", "id": f"call_{seq}_{index}",
+                          "arguments": {"command": command}})
+        return {
+            "session_id": sid, "turn_seq": seq, "tool_calls": calls,
+            "content": "" if calls else f"SAW_DONE_{key}_{seq}_OK",
+            "prefill_key": key, "replay_run_key": key,
+            "input_tokens": int(turn.get("input_tokens") or 0),
+            "output_tokens": max(1, int(turn.get("output_tokens") or 0)),
+            "reasoning_tokens": 0, "duration_ms": float(turn.get("duration_ms") or 0),
+            "finish_reason": "tool_calls" if calls else "stop",
+            "miss": False, "phantom": False, "exhausted": False,
+        }
+
     def resolve(self, payload: dict[str, Any], mode: str, trace_id: str | None = None) -> dict[str, Any]:
+        if mode == "saw":
+            return self._saw_turn(payload)
         session_id, session = self._match_session(payload)
 
         if session is None:
@@ -455,18 +503,14 @@ class ReplayIndex:
                 "finish_reason": "stop", "miss": True, "phantom": False, "exhausted": False,
             }
 
-        # The turn counter must reset per AGENTIC RUN, not accumulate across every
-        # request the mock ever sees. One OpenClaw run == one W3C trace: all its
-        # internal model.calls share a trace_id and iterate turns 0..N; a fresh
-        # driver request (next rep, or a different layer) is a new trace_id and
-        # must restart at turn 0. Keying by trace_id gives that for free and keeps
-        # mock-direct/openclaw/shell independent even against one shared mock pod.
-        # When no traceparent is present (mock-direct --no-spans, unit tests), fall
-        # back to session_id so single-session sequential replay still advances.
+        # Prefer the explicit run and client boundary. Older callers may
+        # supply only traceparent, or just a sequential session identity.
         blob = json.dumps(payload, ensure_ascii=False)
-        counter_key = trace_id or session_id
         run_matches = list(re.finditer(r"REPLAY_RUN_KEY=([0-9a-fA-F]{32})", blob))
         run_key = run_matches[-1].group(1).lower() if run_matches else ""
+        # A run can span several client messages, each with its own model loop.
+        # Some gateways omit traceparent or generate a new one per model call.
+        counter_key = trace_id or session_id
         prefill_key = run_key or counter_key
         # A client boundary is explicit and only applies to the first model
         # request in that OpenClaw request trace. Subsequent model calls share
@@ -474,6 +518,9 @@ class ReplayIndex:
         client_matches = list(CLIENT_TURN_TAG_RE.finditer(blob))
         client_match = client_matches[-1] if client_matches else None
         client_turn = int(client_match.group(1) or client_match.group(2)) if client_match else None
+        if run_key:
+            phase = "warmup" if "REPLAY_WARMUP=1" in last_user_text(payload) else client_turn
+            counter_key = f"{session_id}:{run_key}:{phase}"
         turn_matches = list(TURN_TAG_RE.finditer(blob))
         turn_match = turn_matches[-1] if turn_matches else None
         with self.lock:
@@ -1216,10 +1263,14 @@ def make_handler(index: ReplayIndex, recorder: EdgeRecorder, *, mode: str, timin
                 self._send(200, {"status": "ok", "mode": mode, "timing": timing, "edges": recorder.count})
                 return
             if path == "/v1/models":
-                self._send(200, {"object": "list", "data": [{"id": "replay", "object": "model"}]})
+                name = "saw-replay" if mode == "saw" else "replay"
+                self._send(200, {"object": "list", "data": [{"id": name, "object": "model"}]})
                 return
             if path == "/admin/stats":
                 self._send(200, dict(index.stats) | {"sessions": len(index.sessions), "edges": recorder.count})
+                return
+            if mode == "saw":
+                self._send(404, {"error": "unknown SAW endpoint"})
                 return
             if path == "/v1/tool-result":
                 qs = parse_qs(urlparse(self.path).query)
@@ -1264,6 +1315,9 @@ def make_handler(index: ReplayIndex, recorder: EdgeRecorder, *, mode: str, timin
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
+            if mode == "saw" and path not in {"/v1/chat/completions", "/chat/completions"}:
+                self._send(404, {"error": "expected chat completions"})
+                return
             if path == "/admin/reset":
                 index.reset()
                 self._send(200, {"ok": True})
@@ -1279,7 +1333,15 @@ def make_handler(index: ReplayIndex, recorder: EdgeRecorder, *, mode: str, timin
             # requested boundary: complete request bytes at the endpoint.
             payload, t_body_read_ns, t_body_read_wall_ns = self._read_json()
             _tp = parse_traceparent(traceparent)
-            replay = index.resolve(payload, mode=mode, trace_id=(_tp[0] if _tp else None))
+            try:
+                replay = index.resolve(payload, mode=mode, trace_id=(_tp[0] if _tp else None))
+            except ValueError:
+                if mode != "saw":
+                    raise
+                with index.lock:
+                    index.stats["misses"] += 1
+                self._send(400, {"error": {"message": "invalid SAW replay or tool receipt"}})
+                return
             model = str(payload.get("model") or "replay")
             hermes_replay = _is_hermes_replay(payload)
 

@@ -194,3 +194,26 @@ tests/                  unit and integration tests
 - [OpenClaw](https://openclaw.ai/)
 
 Questions, or your own results to compare: the PSAP Agentic team.
+
+## SAW virtual machines
+
+[The SAW adapter](src/trace_replay_sim/saw.py) drives existing OpenClaw agents
+inside Secure Agent Workspace VMs. Forge supplies the VM inventory, guest
+transport, deployment and results directory. No Lab fleet deployment or
+agent rebinding is required. Use the Forge SAW runbook at
+`projects/saw/toolbox/inference_simulator/README.md` in the Forge checkout.
+
+Call `saw.run(vms, send, endpoint, directory, concurrency=10, repetitions=1)`
+with distinct VM records containing `name` and `namespace`. The callback
+`send(vm, command, timeout_seconds)` must execute the supplied command on
+the guest, return captured stdout and raise RuntimeError or TimeoutError
+on failure. Keep command output private. Use a fresh existing directory per run.
+
+Deploy this checkout's standalone mock_llm.py with `REPLAY_MODE=saw`,
+the same public data/replay.json, and the usual timing settings. Leave
+`MAP_TOOLS_TO_SANDBOX` and `SINGLE_TURN_MODE` unset. SAW mode constructs
+controlled exec calls directly and verifies their output after each model
+turn. It preserves the user events and tool depth while replacing original
+commands and assistant content. Session results include SSH and CLI time.
+The test `python -m pytest tests/test_saw.py` exercises ten concurrent local
+clients over streaming HTTP, without needing OpenShift or a GPU.
