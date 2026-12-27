@@ -1,7 +1,6 @@
 import base64
 import json
 import shlex
-import subprocess
 import threading
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -77,9 +76,11 @@ def test_ten_agents_same_trace_streaming(tmp_path, monkeypatch):
     def send(vm, command, timeout):
         packed = shlex.split(shlex.split(command)[-1])[2]
         argv = shlex.split(base64.b64decode(packed).decode())
-        assert argv[-4] == endpoint
-        prompt = base64.b64decode(argv[-3]).decode()
-        messages = [{"role": "user", "content": prompt}]
+        assert argv[-5] == endpoint
+        prompt = base64.b64decode(argv[-4]).decode()
+        key = argv[-3]
+        messages = [{"role": "user", "content": prompt},
+                    {"role": "user", "content": "runtime context"}]
         barrier.wait()
         for _ in range(15):
             req = urllib.request.Request(
@@ -89,7 +90,7 @@ def test_ten_agents_same_trace_streaming(tmp_path, monkeypatch):
                 ).encode(),
                 headers={"Content-Type": "application/json"},
             )
-            content = args = ""
+            content = args = tool_name = ""
             with urllib.request.urlopen(req, timeout=10) as stream:
                 for line in stream:
                     if not line.startswith(b"data: ") or b"[DONE]" in line:
@@ -100,12 +101,14 @@ def test_ten_agents_same_trace_streaming(tmp_path, monkeypatch):
                     delta = choices[0]["delta"]
                     content += delta.get("content") or ""
                     for item in delta.get("tool_calls", []):
+                        tool_name += item["function"].get("name", "")
                         args += item["function"].get("arguments", "")
             if not args:
                 return content
-            tool = shlex.split(json.loads(args)["command"])
-            assert tool[:2] == ["printf", "SAW_EXEC_%s_OK"]
-            result = subprocess.check_output(tool, text=True)
+            seq = len(messages) - 2
+            assert tool_name == "read"
+            assert json.loads(args) == {"path": f"saw-replay-{key}/{seq}_0.txt"}
+            result = f"SAW_READ_{key}_{seq}_0_OK"
             messages.append({"role": "tool", "content": result})
         pytest.fail("unterminated session")
 
@@ -143,3 +146,22 @@ def test_multi_client_boundary_and_exhaustion():
         assert server.resolve({"messages": messages}, "saw")["turn_seq"] == end
     with pytest.raises(ValueError):
         server.resolve({"messages": messages}, "saw")
+
+
+def test_saw_only_accepts_user_markers_and_rejects_wrong_read():
+    server = index()
+    key = "1" * 32
+    tag = f"SAW_REPLAY={saw.load()[0]['session_id']}:{key}:0"
+    for role in ("assistant", "tool", "system"):
+        with pytest.raises(ValueError, match="missing replay identity"):
+            server.resolve({"messages": [{"role": role, "content": tag}]}, "saw")
+    history = [{"role": "user", "content": [{"type": "text", "text": tag}]},
+               {"role": "user", "content": "runtime context"}]
+    with pytest.raises(ValueError, match="missing replay identity"):
+        server.resolve({"messages": history + [{"role": "user", "content": "SAW_REPLAY=invalid"}]}, "saw")
+    call = server.resolve({"messages": history}, "saw")["tool_calls"][0]
+    assert call["name"] == "read"
+    assert call["arguments"] == {"path": f"saw-replay-{key}/0_0.txt"}
+    for wrong in (f"SAW_READ_{key}_1_0_OK", f"SAW_READ_{'2' * 32}_0_0_OK"):
+        with pytest.raises(ValueError, match="unverified tool"):
+            server.resolve({"messages": history + [{"role": "tool", "content": wrong}]}, "saw")

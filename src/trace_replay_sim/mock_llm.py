@@ -445,7 +445,15 @@ class ReplayIndex:
 
     def _saw_turn(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Controlled SAW replay. No recorded command is ever executed."""
-        tag = re.search(r"SAW_REPLAY=([\w.-]+):([0-9a-f]{32}):(\d{1,6})\b", last_user_text(payload))
+        # OpenClaw can append a second user message with runtime context.
+        # Never accept tags from tool output or assistant text.
+        text = ""
+        for message in reversed(payload.get("messages") or []):
+            if isinstance(message, dict) and message.get("role") == "user":
+                text = last_user_text({"messages": [message]})
+                if "SAW_REPLAY=" in text:
+                    break
+        tag = re.search(r"SAW_REPLAY=([\w.-]+):([0-9a-f]{32}):(\d{1,6})\b", text)
         if not tag:
             raise ValueError("missing replay identity")
         sid, key, start = tag.groups()
@@ -466,7 +474,7 @@ class ReplayIndex:
                     raise ValueError("unexpected continuation")
                 results = [json.dumps(m.get("content")) for m in messages if m.get("role") == "tool"]
                 for index in range(len(previous)):
-                    marker = f"SAW_EXEC_{key}_{seq-1}_{index}_OK"
+                    marker = f"SAW_READ_{key}_{seq-1}_{index}_OK"
                     if not any(marker in result for result in results):
                         raise ValueError("unverified tool")
             self._turn[counter] = seq + 1
@@ -474,10 +482,8 @@ class ReplayIndex:
         turn = turns[seq]
         calls = []
         for index, _ in enumerate(turn.get("tool_calls") or []):
-            # Only the executed output contains the complete receipt.
-            command = f"printf 'SAW_EXEC_%s_OK' {key}_{seq}_{index}"
-            calls.append({"name": "exec", "id": f"call_{seq}_{index}",
-                          "arguments": {"command": command}})
+            calls.append({"name": "read", "id": f"call_{seq}_{index}",
+                          "arguments": {"path": f"saw-replay-{key}/{seq}_{index}.txt"}})
         return {
             "session_id": sid, "turn_seq": seq, "tool_calls": calls,
             "content": "" if calls else f"SAW_DONE_{key}_{seq}_OK",

@@ -31,16 +31,30 @@ const id=(m.primary || m).split("/")[0]
 const p=c.models.providers[id]
 if(!p || p.baseUrl.replace(/\/$/,"")!==process.argv[1] || p.api!=="openai-completions") process.exit(1)
 ' "$1"
+# Per-call fixtures contain no trace text. Only the read result carries the receipt.
+dir=/sandbox/.openclaw/workspace/saw-replay-$3
+mkdir -m 700 "$dir"
+trap 'rm -f "$dir"/*.txt; rmdir "$dir"' EXIT
+node -e '
+const fs=require("fs")
+const [dir,key,counts]=process.argv.slice(1)
+JSON.parse(counts).forEach((count,seq)=>{
+  for(let i=0;i<count;i++) fs.writeFileSync(dir+"/"+seq+"_"+i+".txt",
+    "SAW_READ_"+key+"_"+seq+"_"+i+"_OK\n",{flag:"wx",mode:0o600})
+})
+' "$dir" "$3" "$5"
 prompt=$(printf '%s' "$2" | base64 -d)
 openclaw agent --agent main --session-id "$3" --timeout "$4" --message "$prompt"
 """
 
 
-def guest_command(endpoint, prompt, key, seconds):
-    """Encode as data even across make, virtctl, guest and sandbox shells."""
+def guest_command(endpoint, prompt, key, seconds, session):
+    if not re.fullmatch("[0-9a-f]{32}", key):
+        raise ValueError("invalid run key")
+    counts = json.dumps([len(t.get("tool_calls") or []) for t in session["turns"]])
     encoded = base64.b64encode(prompt.encode()).decode()
     script = shlex.join(
-        ["sh", "-c", _PROGRAM, "saw", endpoint, encoded, key, str(seconds)]
+        ["sh", "-c", _PROGRAM, "saw", endpoint, encoded, key, str(seconds), counts]
     )
     packed = base64.b64encode(script.encode()).decode()
     if len(packed) > 120000:
@@ -113,7 +127,7 @@ def replay(vm, session, send, endpoint, timeout):
             if remaining < 1:
                 raise TimeoutError
             output = send(
-                vm, guest_command(endpoint, prompt, key, remaining), remaining + 5
+                vm, guest_command(endpoint, prompt, key, remaining, session), remaining + 5
             )
             if time.monotonic() - started > timeout:
                 raise TimeoutError
