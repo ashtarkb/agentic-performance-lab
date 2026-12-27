@@ -42,6 +42,7 @@ export class GatewayUser {
     identity,
     tokenStore,
     clientName = DEFAULT_CLIENT_NAME,
+    clientBuildId = "dev",
     mode = DEFAULT_MODE,
     scopes = DEFAULT_SCOPES,
     caps = DEFAULT_CAPS,
@@ -53,6 +54,7 @@ export class GatewayUser {
     this.identity = identity;
     this.tokenStore = tokenStore;
     this.clientName = clientName;
+    this.clientBuildId = clientBuildId;
     this.mode = mode;
     this.scopes = scopes;
     this.caps = caps;
@@ -99,6 +101,7 @@ export class GatewayUser {
       deviceIdentity: this.identity,
       hostDeps: this.hostDeps(),
       clientName: this.clientName,
+      clientBuildId: this.clientBuildId,
       clientDisplayName: "SAW load driver",
       clientVersion: "0.1.0",
       mode: this.mode,

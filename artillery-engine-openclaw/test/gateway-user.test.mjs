@@ -21,6 +21,7 @@ test("connects and runs a turn through the injected client", async () => {
   });
   const connect = await user.connect(1000);
   assert.ok(connect.seconds >= 0);
+  assert.equal(user.client.options.clientBuildId, "dev");
   const turn = await user.runTurn({
     sessionKey: "saw-test-perf002-0",
     message: "SAW_REPLAY=smoke:abc:0\nhello",
