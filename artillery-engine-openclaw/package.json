@@ -1,0 +1,22 @@
+{
+  "name": "artillery-engine-openclaw",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Artillery engine and standalone driver for real OpenClaw Gateway user sessions",
+  "main": "index.cjs",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@openclaw/gateway-client": "2026.8.1",
+    "@openclaw/gateway-protocol": "2026.8.1",
+    "artillery": "2.0.34"
+  },
+  "devDependencies": {
+    "ws": "8.21.3"
+  }
+}

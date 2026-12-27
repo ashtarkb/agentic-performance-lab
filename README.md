@@ -217,3 +217,25 @@ turn. It preserves the user events and tool depth while replacing original
 commands and assistant content. Session results include SSH and CLI time.
 The test `python -m pytest tests/test_saw.py` exercises ten concurrent local
 clients over streaming HTTP, without needing OpenShift or a GPU.
+
+## Real-user Gateway WebSocket driver
+
+`artillery-engine-openclaw/` contains the Artillery custom engine and
+standalone Node driver used for SAW user-path load. It uses the official
+`@openclaw/gateway-client`; it does not implement the Gateway protocol. The
+engine performs Keycloak/OIDC login, keeps one Gateway WebSocket per virtual
+user, sends replay-tagged turns, verifies `SAW_DONE` receipts and records
+login, connect, first-event and run latency.
+
+Local unit tests use an injected fake Gateway client, so they do not require
+OpenClaw packages or a cluster:
+
+```bash
+cd artillery-engine-openclaw
+node --test test/*.test.mjs
+```
+
+On the load-generator host, install the pinned Node dependencies with
+`npm install` in that directory. Forge's `user_load` toolbox does this
+automatically when needed and passes only private credential-file paths to the
+driver.
