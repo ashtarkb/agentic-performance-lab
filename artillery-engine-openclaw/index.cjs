@@ -142,6 +142,12 @@ class OpenClawEngine {
           error_type: /login|Keycloak|OIDC/i.test(error.message)
             ? "AuthError"
             : error.name || "Error",
+          error_message: String(error.message || error)
+            .replace(
+              /(cookie|authorization|password|token|secret|api[_-]?key)=?[^\s;,"']*/gi,
+              "$1=[redacted]",
+            )
+            .slice(0, 500),
         };
         engine.writeRow(row);
         callback(error, context);

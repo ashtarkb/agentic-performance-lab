@@ -23,6 +23,15 @@ function utcNow() {
   return new Date().toISOString();
 }
 
+function safeErrorMessage(error) {
+  let text = String(error?.message || error || "");
+  text = text.replace(
+    /(cookie|authorization|password|token|secret|api[_-]?key)=?[^\s;,"']*/gi,
+    "$1=[redacted]",
+  );
+  return text.slice(0, 500);
+}
+
 function thinkSeconds(value, random = Math.random) {
   if (Array.isArray(value)) {
     const [low, high] = value;
@@ -138,6 +147,8 @@ async function runSession({ user, session, repetition, config, credentials, toke
     if (error.message === "missing completion receipt") row.error_type = "ValueError";
     if (error.message === "agent run timed out") row.error_type = "TimeoutError";
     if (/login|Keycloak|OIDC/i.test(error.message)) row.error_type = "AuthError";
+    row.error_message = safeErrorMessage(error);
+    if (error.code) row.error_code = String(error.code).slice(0, 100);
   } finally {
     row.reconnects = gateway?.reconnects || 0;
     row.sequence_gaps = gateway?.sequenceGaps || 0;
@@ -216,6 +227,7 @@ export async function run(config) {
           turns: [],
           status: "failed",
           error_type: /login|Keycloak|OIDC/i.test(error.message) ? "AuthError" : error.name || "Error",
+          error_message: safeErrorMessage(error),
         };
         rows.push(row);
         stream.write(JSON.stringify(row) + "\n");
