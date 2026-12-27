@@ -26,12 +26,12 @@ class OpenClawEngine {
     return this;
   }
 
-  emit(type, name, value) {
+  emit(events, type, name, value) {
     if (typeof value !== "number" || !Number.isFinite(value)) return;
-    this.events.emit(type, name, value);
+    events.emit(type, name, value);
   }
 
-  writeRow(row) {
+  writeRow(row, events = this.events) {
     fs.appendFileSync(this.rowsPath, JSON.stringify(row) + "\n", { mode: 0o600 });
     const state = {
       active: this.active.current,
@@ -48,28 +48,32 @@ class OpenClawEngine {
     state.peak = this.active.peak;
     if (row.status === "completed") {
       state.completed += 1;
-      this.emit("counter", "openclaw.sessions.completed", 1);
+      this.emit(events, "counter", "openclaw.sessions.completed", 1);
     } else {
       state.failed += 1;
-      this.emit("counter", "openclaw.sessions.failed", 1);
+      this.emit(events, "counter", "openclaw.sessions.failed", 1);
     }
     fs.writeFileSync(this.statePath, JSON.stringify(state), { mode: 0o600 });
-    this.emit("histogram", "openclaw.session.seconds", row.seconds);
-    this.emit("histogram", "openclaw.login.seconds", row.login_seconds);
-    this.emit("histogram", "openclaw.ws_connect.seconds", row.ws_connect_seconds);
+    this.emit(events, "histogram", "openclaw.session.seconds", row.seconds);
+    this.emit(events, "histogram", "openclaw.login.seconds", row.login_seconds);
+    this.emit(events, "histogram", "openclaw.ws_connect.seconds", row.ws_connect_seconds);
     for (const turn of row.turns || []) {
-      this.emit("histogram", "openclaw.run.accepted_seconds", turn.accepted_seconds);
-      this.emit("histogram", "openclaw.run.first_event_seconds", turn.first_event_seconds);
-      this.emit("histogram", "openclaw.run.first_assistant_seconds", turn.first_assistant_seconds);
-      this.emit("histogram", "openclaw.run.seconds", turn.seconds);
-      this.emit("counter", "openclaw.tool.events", turn.tool_events || 0);
+      this.emit(events, "histogram", "openclaw.run.accepted_seconds", turn.accepted_seconds);
+      this.emit(events, "histogram", "openclaw.run.first_event_seconds", turn.first_event_seconds);
+      this.emit(events, "histogram", "openclaw.run.first_assistant_seconds", turn.first_assistant_seconds);
+      this.emit(events, "histogram", "openclaw.run.seconds", turn.seconds);
+      this.emit(events, "counter", "openclaw.tool.events", turn.tool_events || 0);
     }
   }
 
-  createScenario() {
+  createScenario(_scenarioSpec, scenarioEvents) {
     const engine = this;
+    // Artillery passes its per-run scenario emitter here. It tracks
+    // pending VUs and aggregates custom metrics; the constructor emitter
+    // is only a fallback for direct users of this class.
+    const events = scenarioEvents || engine.events;
     return async function scenario(context, callback) {
-      engine.events.emit("started");
+      events.emit("started");
       const index = engine.nextUser;
       engine.nextUser += 1;
       if (index >= engine.config.users.length) {
@@ -120,7 +124,7 @@ class OpenClawEngine {
             random,
           });
           contextState = result.context;
-          engine.writeRow(result.row);
+          engine.writeRow(result.row, events);
         }
         callback(null, context);
       } catch (error) {
@@ -149,7 +153,7 @@ class OpenClawEngine {
             )
             .slice(0, 500),
         };
-        engine.writeRow(row);
+        engine.writeRow(row, events);
         callback(error, context);
       } finally {
         await contextState?.gateway?.close();

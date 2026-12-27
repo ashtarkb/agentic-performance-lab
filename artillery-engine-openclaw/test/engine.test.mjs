@@ -47,14 +47,19 @@ test("Artillery engine runs one virtual user and emits metrics", async () => {
   };
   const configPath = path.join(directory, "config.json");
   fs.writeFileSync(configPath, JSON.stringify(config));
-  const metrics = [];
+  const constructorMetrics = [];
+  const scenarioMetrics = [];
   const engine = new Engine(
     { config: { openclaw: { config: configPath } } },
-    { emit: (...args) => metrics.push(args) },
+    { emit: (...args) => constructorMetrics.push(args) },
     {},
   );
   await new Promise((resolve, reject) => {
-    engine.createScenario()({}, (error) => (error ? reject(error) : resolve()));
+    engine
+      .createScenario({}, { emit: (...args) => scenarioMetrics.push(args) })(
+        {},
+        (error) => (error ? reject(error) : resolve()),
+      );
   });
   const rows = fs
     .readFileSync(path.join(config.output_dir, "saw-sessions.jsonl"), "utf8")
@@ -63,6 +68,16 @@ test("Artillery engine runs one virtual user and emits metrics", async () => {
     .map((line) => JSON.parse(line));
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "completed");
-  assert.ok(metrics.some(([type, name]) => type === "counter" && name === "openclaw.sessions.completed"));
-  assert.ok(metrics.some(([type, name]) => type === "histogram" && name === "openclaw.run.seconds"));
+  assert.equal(constructorMetrics.length, 0);
+  assert.ok(scenarioMetrics.some(([event]) => event === "started"));
+  assert.ok(
+    scenarioMetrics.some(
+      ([type, name]) => type === "counter" && name === "openclaw.sessions.completed",
+    ),
+  );
+  assert.ok(
+    scenarioMetrics.some(
+      ([type, name]) => type === "histogram" && name === "openclaw.run.seconds",
+    ),
+  );
 });
